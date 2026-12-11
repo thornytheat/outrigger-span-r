@@ -48,10 +48,14 @@ PYTHONPATH=src python3 -m outrigger_span_r serve --host 127.0.0.1 --port 8080
 
 - `GET /healthz`：服务存活与 SQLite WAL 状态检查
 - `GET /routes`：查询已注册路由清单
-- `POST /ladder/outriggers/rank`：提交多中队候选支腿构型批次，执行微批梯度更新并返回排序与对账结果
+- `POST /ladder/outriggers/rank`：提交多中队候选支腿构型批次，执行微批梯度更新并返回排序与对账结果；带勘察窗时按窗口账本整窗重放，拆批/乱序/重试与整批逐位一致
 - `GET /ladder/journal`：查看安全规则代次、幂等回执与权重检查点历史
 - `POST /ladder/shards/retract`：撤回迟到或误报消防分队分片，并从锚点检查点确定性重放剩余有效分片
 - `POST /ladder/rules`：注册或基于乐观锁更新安全规则代次权重
+- `GET /ladder/alarms`：查看分片安全告警（硬否决自动打开，缺测构型在告警未排清期间扣留）
+- `POST /ladder/alarms/clear`：现场排清后关闭分片告警，之后新勘察窗的合格样本恢复进榜资格
+
+存疑构型（硬否决、告警分片内缺测）一律不进 `ranked_candidates` 且训练权重为 0；经现场复核达标的窄巷不对称构型由系统裁定放行并保留受保护权重。同一幂等键跨勘察窗复用返回 `409`，并发撞号仅一单成功。
 
 更多架构说明与契约细节请参阅 `docs/DESIGN.md` 与 `docs/SPEC.md`。
 

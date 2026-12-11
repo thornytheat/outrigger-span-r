@@ -10,6 +10,37 @@ class RevisionConflictError(RuntimeError):
     """Raised on optimistic-concurrency revision mismatch during rule weight updates."""
 
 
+class IdempotencyScopeConflictError(RevisionConflictError):
+    """Raised when an idempotency key is replayed against a different survey window scope."""
+
+
+@dataclass(frozen=True)
+class ShardAlarmRecord:
+    """Persistent open/cleared safety alarm attached to a brigade shard under a rule version."""
+
+    alarm_id: int
+    shard_id: str
+    rule_version: str
+    status: str
+    reason: str
+    created_at: str
+    cleared_at: str | None
+
+
+@dataclass(frozen=True)
+class WindowSampleRecord:
+    """One canonical survey sample stored in a survey-window ledger for whole-window replay."""
+
+    rule_version: str
+    window_start_ms: int
+    window_end_ms: int
+    canonical_key: tuple[str, str, str, int]
+    batch_id: str
+    shard_id: str
+    payload_json: str
+    retracted: bool
+
+
 @dataclass(frozen=True)
 class RuleRecord:
     """Persisted safety rule generation and active ranking weight vector."""
@@ -39,6 +70,8 @@ class BatchReceipt:
     response_payload: dict[str, Any]
     status: str
     created_at: str
+    window_start_ms: int | None = None
+    window_end_ms: int | None = None
 
 
 @dataclass(frozen=True)

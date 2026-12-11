@@ -9,7 +9,17 @@ from typing import Iterable
 
 from outrigger_span_r.load_normal.contracts import NormalizedSample
 
-from .contracts import VetoBatchResult, VetoDecision, VetoPolicy
+from .contracts import (
+    ADMISSION_HELD_MISSING,
+    ADMISSION_HELD_VETO,
+    ADMISSION_RELEASED,
+    ALARM_OPENING_STATUSES,
+    AdmissionBatchResult,
+    AdmissionVerdict,
+    VetoBatchResult,
+    VetoDecision,
+    VetoPolicy,
+)
 
 
 def load_veto_policy(limits_path: Path) -> VetoPolicy:
@@ -163,4 +173,91 @@ class TiltVetoService:
             protected_narrow_alley_count=protected,
             quarantined_shards=tuple(quarantined),
             shard_veto_rates=tuple(rates),
+        )
+
+    def adjudicate_batch(
+        self,
+        samples: Iterable[NormalizedSample],
+        veto_result: VetoBatchResult,
+        open_alarm_shards: frozenset[str] | set[str] = frozenset(),
+    ) -> AdmissionBatchResult:
+        """Render the system verdict: hold suspect configurations, release verified narrow alleys.
+
+        Rules:
+        * Hard-vetoed configurations are always held off the board and get zero training weight.
+        * Alarms opened by this batch's own hard vetoes are derived from the full batch first, so
+          whole-batch and split/replay executions gate every other sample identically.
+        * While a shard alarm is open, configurations with missing/imputed telemetry are held
+          (the "missing survey point inside an alarmed district" rule).
+        * Field-verified narrow-alley asymmetric configurations are adjudicated and released
+          with their protected weight floor, even when their home shard alarm is open.
+        * Everything else is released.
+        """
+        ordered_samples = sorted(samples, key=lambda item: item.canonical_key)
+        dec_map = {d.canonical_key: d for d in veto_result.decisions}
+        alarms_this_batch = {
+            sample.shard_id
+            for sample in ordered_samples
+            if (dec := dec_map.get(sample.canonical_key)) is not None and dec.status in ALARM_OPENING_STATUSES
+        }
+        effective_open_alarms = frozenset(open_alarm_shards) | frozenset(alarms_this_batch)
+
+        verdicts: list[AdmissionVerdict] = []
+        admitted = held_veto = held_missing = released_alley = 0
+
+        for sample in ordered_samples:
+            decision = dec_map.get(sample.canonical_key)
+            alarm_open = sample.shard_id in effective_open_alarms
+            if decision is not None and decision.is_vetoed:
+                verdicts.append(
+                    AdmissionVerdict(
+                        sample.canonical_key, sample.shard_id, ADMISSION_HELD_VETO,
+                        0.0, False, alarm_open, decision.reason,
+                    )
+                )
+                held_veto += 1
+                continue
+
+            is_verified_alley = bool(decision is not None and decision.narrow_alley_preserved)
+            if is_verified_alley:
+                verdicts.append(
+                    AdmissionVerdict(
+                        sample.canonical_key, sample.shard_id, ADMISSION_RELEASED,
+                        decision.effective_weight, True, alarm_open,
+                        "system_adjudicated_narrow_alley_release",
+                    )
+                )
+                admitted += 1
+                released_alley += 1
+                continue
+
+            if alarm_open and sample.missing_count > 0:
+                verdicts.append(
+                    AdmissionVerdict(
+                        sample.canonical_key, sample.shard_id, ADMISSION_HELD_MISSING,
+                        0.0, False, True,
+                        "missing_telemetry_under_open_shard_alarm",
+                    )
+                )
+                held_missing += 1
+                continue
+
+            verdicts.append(
+                AdmissionVerdict(
+                    sample.canonical_key, sample.shard_id, ADMISSION_RELEASED,
+                    decision.effective_weight if decision is not None else 1.0,
+                    True, alarm_open,
+                    decision.reason if decision is not None else "within_safe_envelope",
+                )
+            )
+            admitted += 1
+
+        return AdmissionBatchResult(
+            verdicts=tuple(verdicts),
+            admitted_count=admitted,
+            held_vetoed_count=held_veto,
+            held_missing_count=held_missing,
+            released_narrow_alley_count=released_alley,
+            alarms_opened=tuple(sorted(alarms_this_batch)),
+            open_alarm_shards=tuple(sorted(effective_open_alarms)),
         )

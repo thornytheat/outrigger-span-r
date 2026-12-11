@@ -59,3 +59,42 @@ class VetoBatchResult:
     protected_narrow_alley_count: int
     quarantined_shards: tuple[str, ...] = field(default_factory=tuple)
     shard_veto_rates: tuple[tuple[str, float], ...] = field(default_factory=tuple)
+
+
+# Statuses that open a persistent open alarm on the owning brigade shard.
+ALARM_OPENING_STATUSES: frozenset[str] = frozenset(("quarantined_veto",))
+
+# Admission verdicts rendered by the system once shard alarm state is known.
+ADMISSION_RELEASED = "released"
+ADMISSION_HELD_VETO = "held_vetoed"
+ADMISSION_HELD_MISSING = "held_missing_under_open_alarm"
+
+
+@dataclass(frozen=True)
+class AdmissionVerdict:
+    """System adjudication deciding whether a configuration may enter the board and training."""
+
+    canonical_key: tuple[str, str, str, int]
+    shard_id: str
+    status: str
+    training_weight: float
+    admitted_to_board: bool
+    open_alarm_applied: bool
+    reason: str
+
+    @property
+    def is_held(self) -> bool:
+        return not self.admitted_to_board
+
+
+@dataclass(frozen=True)
+class AdmissionBatchResult:
+    """Batch-level adjudication outcome with board/training gating and alarm side effects."""
+
+    verdicts: tuple[AdmissionVerdict, ...]
+    admitted_count: int
+    held_vetoed_count: int
+    held_missing_count: int
+    released_narrow_alley_count: int
+    alarms_opened: tuple[str, ...] = field(default_factory=tuple)
+    open_alarm_shards: tuple[str, ...] = field(default_factory=tuple)

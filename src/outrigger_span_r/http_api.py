@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from .pipeline import OutriggerRankingPipeline
 from .span_scorer import RuleVersionMismatchError
 from .terrain_intake import SurveyWindow
-from .truck_journal import RevisionConflictError
+from .truck_journal import IdempotencyScopeConflictError, RevisionConflictError
 
 ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "description": "Service liveness and SQLite WAL status"},
@@ -35,6 +35,16 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
         "method": "POST",
         "path": "/ladder/rules",
         "description": "Register or update a safety rule generation with optimistic revision lock",
+    },
+    {
+        "method": "GET",
+        "path": "/ladder/alarms",
+        "description": "List open/cleared brigade shard safety alarms",
+    },
+    {
+        "method": "POST",
+        "path": "/ladder/alarms/clear",
+        "description": "Clear an open shard alarm after on-site investigation so held points may be re-adjudicated",
     },
 )
 
@@ -102,6 +112,13 @@ class OutriggerRequestHandler(BaseHTTPRequestHandler):
             snapshot = self.server.pipeline.get_journal_snapshot(limit=max(1, min(limit, 200)))
             self._send_json(HTTPStatus.OK, snapshot)
             return
+        if path == "/ladder/alarms":
+            qs = parse_qs(parsed.query)
+            rule_version = qs.get("rule_version", [None])[0]
+            status = qs.get("status", [None])[0]
+            alarms = self.server.pipeline.list_shard_alarms(rule_version=rule_version, status=status)
+            self._send_json(HTTPStatus.OK, {"alarms": alarms})
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
     def do_POST(self) -> None:
@@ -118,7 +135,15 @@ class OutriggerRequestHandler(BaseHTTPRequestHandler):
             if path == "/ladder/rules":
                 self._handle_rules(payload)
                 return
+            if path == "/ladder/alarms/clear":
+                self._handle_alarm_clear(payload)
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
+        except IdempotencyScopeConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": str(exc), "code": "idempotency_scope_conflict"},
+            )
         except RevisionConflictError as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "revision_conflict"})
         except RuleVersionMismatchError as exc:
@@ -159,6 +184,17 @@ class OutriggerRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Field 'shard_id' is required")
         reason = str(payload.get("reason", "brigade_retraction"))
         result = self.server.pipeline.retract_brigade_shard(str(shard_id), reason=reason)
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_alarm_clear(self, payload: dict[str, Any]) -> None:
+        shard_id = payload.get("shard_id")
+        if not shard_id:
+            raise ValueError("Field 'shard_id' is required")
+        reason = str(payload.get("reason", "onsite_investigation_cleared"))
+        rule_version = payload.get("rule_version")
+        result = self.server.pipeline.clear_shard_alarm(
+            str(shard_id), reason=reason, rule_version=rule_version
+        )
         self._send_json(HTTPStatus.OK, result)
 
     def _handle_rules(self, payload: dict[str, Any]) -> None:

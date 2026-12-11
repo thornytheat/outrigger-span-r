@@ -1,5 +1,6 @@
 """Deterministic multi-brigade shard reduction with exact rational moment alignment."""
 
+from .additive_window import AdditiveWindowAccumulator
 from .contracts import (
     CombinedShardReport,
     GradContribution,
@@ -13,6 +14,7 @@ from .service import (
 )
 
 __all__ = [
+    "AdditiveWindowAccumulator",
     "CombinedShardReport",
     "GradContribution",
     "ShardAccumulator",
